@@ -1,10 +1,9 @@
 name: validate description
 
 on:
-  # pull_request_target is meant to run on bot commits.
-  # Do check out and run code from the pull request's head commit.
-  # It is suitable for this usecase as we are only looking at PR description.
-  pull_request_target:
+  # Temporary workaround for GitHub's public repo policy on pull_request_target.
+  # Revisit once the org decides which repos require work item links (ISS-404194).
+  pull_request:
     types: [opened, synchronize, reopened, edited, labeled]
 
 jobs:
