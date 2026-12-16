@@ -1,7 +1,7 @@
 name: validate description
 
 on:
-  # Temporary workaround for public repo restrictions (ISS-404194).
+  # Temporary workaround for public repo restrictions.
   pull_request:
     types: [opened, synchronize, reopened, edited, labeled]
 
