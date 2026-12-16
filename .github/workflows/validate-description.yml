@@ -1,14 +1,13 @@
 name: validate description
 
 on:
-  # pull_request_target is meant to run on bot commits.
-  # Do check out and run code from the pull request's head commit.
-  # It is suitable for this usecase as we are only looking at PR description.
-  pull_request_target:
+  # GitHub blocks pull_request_target before job conditions run on public repos.
+  pull_request:
     types: [opened, synchronize, reopened, edited, labeled]
 
 jobs:
   validate_description:
+    if: github.event.repository.visibility != 'public'
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
