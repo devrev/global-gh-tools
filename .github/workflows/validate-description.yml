@@ -1,8 +1,7 @@
 name: validate description
 
 on:
-  # Temporary workaround for GitHub's public repo policy on pull_request_target.
-  # Revisit once the org decides which repos require work item links (ISS-404194).
+  # Temporary workaround for public repo restrictions (ISS-404194).
   pull_request:
     types: [opened, synchronize, reopened, edited, labeled]
 
