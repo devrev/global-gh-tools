@@ -58,15 +58,29 @@ def is_overridden(filename, line_num, creds_overrides):
     return line_num in lines
 
 
+# Keep the existing marker so comments from the advisory check are updated.
 COMMENT_MARKER = "<!-- trufflehog-advisory -->"
+BLOCKING_STATUSES = {"verified", "unknown"}
+
+
+def get_status(finding):
+    if finding.get("Verified", False):
+        return "verified"
+    if finding.get("VerificationError"):
+        return "unknown"
+    return "unverified"
+
+
+def has_blocking_findings(findings):
+    return any(finding["status"] in BLOCKING_STATUSES for finding in findings)
 
 
 def get_findings(json_path):
     """
     Parse trufflehog JSON output and return the findings that are not ignored.
 
-    Each finding is a dict with keys: detector, file, line, commit, verified.
-    Duplicate findings (same detector, file, line and commit) are reported once.
+    Each finding includes its detector, location, commit and verification status.
+    Duplicate findings (same detector, file, line, commit and status) are reported once.
     """
     cred_overrides = get_creds_overrides()
     findings = []
@@ -88,10 +102,10 @@ def get_findings(json_path):
                     f"Skipping {detector_name} finding because detection is in commit message"
                 )
                 continue
-            # go.sum files only contain Go module checksums, which detectors can mistake for secrets.
-            if os.path.basename(fn or "") == "go.sum":
+            # Go module metadata and checksums frequently trigger false positives.
+            if os.path.basename(fn or "") in {"go.sum", "go.mod"}:
                 print(
-                    f"Skipping {fn}:{line_num} because go.sum files contain no secrets"
+                    f"Skipping {fn}:{line_num} because Go module files are excluded"
                 )
                 continue
             if is_overridden(fn, line_num, cred_overrides):
@@ -99,7 +113,8 @@ def get_findings(json_path):
                 continue
 
             commit = git_info.get("commit")
-            key = (detector_name, fn, line_num, commit)
+            status = get_status(finding)
+            key = (detector_name, fn, line_num, commit, status)
             if key in seen:
                 continue
             seen.add(key)
@@ -114,6 +129,7 @@ def get_findings(json_path):
                     "line": line_num,
                     "commit": commit,
                     "verified": finding.get("Verified", False),
+                    "status": status,
                 }
             )
     if not findings:
@@ -126,21 +142,23 @@ def format_comment(findings, repo_name=None):
     Format findings as a markdown PR comment. The secret values themselves are
     never included in the comment.
     """
-    lines = [COMMENT_MARKER]
     if not findings:
-        lines.append("## ✅ TruffleHog: no potential secrets found")
-        lines.append("")
-        lines.append("Findings reported earlier on this PR are no longer present.")
-        return "\n".join(lines) + "\n"
+        return ""
 
+    lines = [COMMENT_MARKER]
     lines.append(f"## ⚠️ TruffleHog: {len(findings)} potential secret(s) found")
     lines.append("")
+    if has_blocking_findings(findings):
+        lines.append("This check **fails** for verified or unknown findings.")
+    else:
+        lines.append("These unverified findings are **advisory** and do not fail the check.")
     lines.append(
-        "This check is **advisory** and does not block merging. "
+        "**verified**: credential confirmed valid; **unknown**: verification encountered "
+        "an error; **unverified**: credential not confirmed valid. "
         "Please review each finding and rotate any real credential that was committed."
     )
     lines.append("")
-    lines.append("| Detector | Location | Commit | Verified |")
+    lines.append("| Detector | Location | Commit | Type |")
     lines.append("| --- | --- | --- | --- |")
     for finding in findings:
         commit = finding["commit"] or ""
@@ -152,9 +170,8 @@ def format_comment(findings, repo_name=None):
             if repo_name and commit:
                 url = f"https://github.com/{repo_name}/blob/{commit}/{finding['file']}#L{finding['line']}"
                 location = f"[{location}]({url})"
-        verified = "✅ yes" if finding["verified"] else "no"
         lines.append(
-            f"| {finding['detector']} | {location} | `{short_commit}` | {verified} |"
+            f"| {finding['detector']} | {location} | `{short_commit}` | {finding['status']} |"
         )
     lines.append("")
     lines.append(
@@ -170,7 +187,7 @@ def format_comment(findings, repo_name=None):
 
 
 def check_trufflehog(json_path):
-    return not get_findings(json_path)
+    return not has_blocking_findings(get_findings(json_path))
 
 
 if __name__ == "__main__":
@@ -186,4 +203,4 @@ if __name__ == "__main__":
         repo_name = sys.argv[3] if len(sys.argv) >= 4 else None
         with open(sys.argv[2], "w") as f:
             f.write(format_comment(findings, repo_name))
-    sys.exit(0 if not findings else 1)
+    sys.exit(1 if has_blocking_findings(findings) else 0)
