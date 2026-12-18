@@ -37,9 +37,15 @@ jobs:
         run: |
           BASE=${{github.event.pull_request.base.sha}}
           HEAD=${{github.event.pull_request.head.sha}}
+          # --trust-local-git-config scans the checkout in place; without it
+          # trufflehog first clones the whole repository (~30s on large repos).
+          # The local config was written by actions/checkout, not by the PR.
+          # The container runs as root, so mark the runner-owned checkout safe.
           docker run --rm -v .:/tmp -w /tmp \
+          -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/tmp \
           ghcr.io/trufflesecurity/trufflehog:latest \
           git file:///tmp/ \
+          --trust-local-git-config \
           --since-commit \
           ${BASE:-''} \
           --branch \
