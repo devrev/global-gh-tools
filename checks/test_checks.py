@@ -1,7 +1,12 @@
+import json
 import os
+import subprocess
+import sys
+import tempfile
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 import checks.check_codeowners
 import checks.check_commit_emails
@@ -47,9 +52,9 @@ class TestTrufflehog(unittest.TestCase):
                 checks.check_trufflehog.check_trufflehog("./trufflehog.json")
             )
 
-    def test_bad(self):
+    def test_unverified_is_advisory(self):
         with change_dir("checks/fixtures/trufflehog/bad"):
-            self.assertFalse(
+            self.assertTrue(
                 checks.check_trufflehog.check_trufflehog("./trufflehog.json")
             )
 
@@ -61,7 +66,7 @@ class TestTrufflehog(unittest.TestCase):
 
     def test_mixed(self):
         with change_dir("checks/fixtures/trufflehog/mixed"):
-            self.assertFalse(
+            self.assertTrue(
                 checks.check_trufflehog.check_trufflehog("./trufflehog.json")
             )
 
@@ -99,8 +104,125 @@ class TestTrufflehog(unittest.TestCase):
 
     def test_comment_without_findings(self):
         comment = checks.check_trufflehog.format_comment([])
-        self.assertIn(checks.check_trufflehog.COMMENT_MARKER, comment)
-        self.assertIn("no potential secrets found", comment)
+        self.assertEqual(comment, "")
+
+    @staticmethod
+    def make_finding(**overrides):
+        finding = {
+            "DetectorName": "AWS",
+            "Verified": False,
+            "Raw": "secret-value-never-to-be-posted",
+            "SourceMetadata": {
+                "Data": {
+                    "Git": {"file": "config.py", "line": 12, "commit": "abcdef1234"}
+                }
+            },
+        }
+        finding.update(overrides)
+        return finding
+
+    @contextmanager
+    def finding_file(self, findings):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "trufflehog.json"
+            path.write_text("".join(json.dumps(finding) + "\n" for finding in findings))
+            yield path
+
+    def test_status_classification_and_gating(self):
+        cases = [
+            ({"Verified": True}, "verified", False),
+            ({"Verified": False, "VerificationError": "API timeout"}, "unknown", False),
+            ({"Verified": False}, "unverified", True),
+            ({"Verified": False, "VerificationError": None}, "unverified", True),
+            ({"Verified": False, "VerificationError": ""}, "unverified", True),
+            ({"Verified": True, "VerificationError": "API timeout"}, "verified", False),
+        ]
+        for fields, status, passes in cases:
+            with self.subTest(fields=fields), self.finding_file(
+                [self.make_finding(**fields)]
+            ) as path:
+                findings = checks.check_trufflehog.get_findings(path)
+                self.assertEqual(findings[0]["status"], status)
+                self.assertEqual(checks.check_trufflehog.check_trufflehog(path), passes)
+
+    def test_go_module_files_are_excluded(self):
+        for filename in ("go.sum", "go.mod", "nested/go.sum", "nested/go.mod"):
+            for fields in ({}, {"Verified": True}, {"VerificationError": "API timeout"}):
+                with self.subTest(filename=filename, fields=fields):
+                    finding = self.make_finding(**fields)
+                    finding["SourceMetadata"]["Data"]["Git"]["file"] = filename
+                    with self.finding_file([finding]) as path:
+                        self.assertEqual(checks.check_trufflehog.get_findings(path), [])
+        finding = self.make_finding(Verified=True)
+        finding["SourceMetadata"]["Data"]["Git"]["file"] = "nested/go.mod.backup"
+        with self.finding_file([finding]) as path:
+            self.assertFalse(checks.check_trufflehog.check_trufflehog(path))
+
+    def test_deduplication_preserves_blocking_statuses(self):
+        unverified = self.make_finding()
+        verified = self.make_finding(Verified=True)
+        unknown = self.make_finding(VerificationError="API timeout")
+        with self.finding_file([unverified, unverified, verified, unknown]) as path:
+            findings = checks.check_trufflehog.get_findings(path)
+            self.assertEqual(len(findings), 3)
+            self.assertFalse(checks.check_trufflehog.check_trufflehog(path))
+
+    def test_overrides_suppress_blocking_findings(self):
+        with self.finding_file(
+            [
+                self.make_finding(Verified=True),
+                self.make_finding(VerificationError="API timeout"),
+            ]
+        ) as path:
+            creds_file = path.parent / "creds.yml"
+            creds_file.write_text('allow:\n  - path: "config.py"\n    lines: "12"\n')
+            with patch.object(checks.check_trufflehog, "CREDS_FILE", str(creds_file)):
+                self.assertEqual(checks.check_trufflehog.get_findings(path), [])
+                self.assertTrue(checks.check_trufflehog.check_trufflehog(path))
+
+    def test_comment_labels_all_statuses_without_exposing_secrets(self):
+        with self.finding_file(
+            [
+                self.make_finding(),
+                self.make_finding(Verified=True),
+                self.make_finding(VerificationError="API timeout with sensitive details"),
+            ]
+        ) as path:
+            findings = checks.check_trufflehog.get_findings(path)
+        comment = checks.check_trufflehog.format_comment(findings, "devrev/example")
+        self.assertIn("| Type |", comment)
+        for status in ("verified", "unknown", "unverified"):
+            self.assertIn(f"| {status} |", comment)
+        self.assertIn("**fails**", comment)
+        self.assertNotIn("secret-value-never-to-be-posted", comment)
+        self.assertNotIn("sensitive details", comment)
+
+    def test_cli_exit_codes_and_comment_files(self):
+        script = Path(checks.check_trufflehog.__file__).resolve()
+        cases = [
+            ([], 0),
+            ([self.make_finding()], 0),
+            ([self.make_finding(Verified=True)], 1),
+            ([self.make_finding(VerificationError="API timeout")], 1),
+            ([self.make_finding(), self.make_finding(Verified=True)], 1),
+        ]
+        for findings, exit_code in cases:
+            with self.subTest(findings=findings), self.finding_file(findings) as path:
+                comment_file = path.parent / "comment.md"
+                # A clean scan must clear any stale output from a previous run.
+                comment_file.write_text("stale findings")
+                result = subprocess.run(
+                    [sys.executable, str(script), str(path), str(comment_file)],
+                    cwd=path.parent,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, exit_code, result.stderr)
+                comment = comment_file.read_text()
+                if findings:
+                    self.assertIn("potential secret(s) found", comment)
+                else:
+                    self.assertEqual(comment, "")
 
 
 class TestCommitEmails(unittest.TestCase):

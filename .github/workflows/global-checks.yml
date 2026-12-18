@@ -33,8 +33,7 @@ jobs:
           python .global-checks-tooling/checks/check_repo_yml.py
       - name: Run trufflehog
         id: trufflehog
-        # Advisory only: findings are reported as a PR comment and do not fail the job.
-        continue-on-error: true
+        # Verified and unknown findings fail the job; unverified findings are advisory.
         run: |
           BASE=${{github.event.pull_request.base.sha}}
           HEAD=${{github.event.pull_request.head.sha}}
@@ -47,6 +46,7 @@ jobs:
           ${HEAD:-''} \
           --no-fail \
           --no-update \
+          --results=verified,unknown,unverified \
           --json > .global-checks-tooling/trufflehog.json
           python .global-checks-tooling/checks/check_trufflehog.py \
             .global-checks-tooling/trufflehog.json \
@@ -59,7 +59,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          OUTCOME: ${{ steps.trufflehog.outcome }}
         run: |
           COMMENT_FILE=.global-checks-tooling/trufflehog_comment.md
           if [ ! -f "$COMMENT_FILE" ]; then
@@ -69,8 +68,13 @@ jobs:
           # Update the existing trufflehog comment instead of adding a new one on every push.
           EXISTING_ID=$(gh api --paginate "repos/$REPO/issues/$PR_NUMBER/comments" \
             --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- trufflehog-advisory -->"))) | .id' | head -n 1)
-          if [ -n "$EXISTING_ID" ]; then
+          if [ ! -s "$COMMENT_FILE" ]; then
+            # Remove stale findings without posting a clean-scan comment.
+            if [ -n "$EXISTING_ID" ]; then
+              gh api -X DELETE "repos/$REPO/issues/comments/$EXISTING_ID" > /dev/null
+            fi
+          elif [ -n "$EXISTING_ID" ]; then
             gh api -X PATCH "repos/$REPO/issues/comments/$EXISTING_ID" -F body=@"$COMMENT_FILE" > /dev/null
-          elif [ "$OUTCOME" = "failure" ]; then
+          else
             gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file "$COMMENT_FILE"
           fi
