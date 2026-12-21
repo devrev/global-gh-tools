@@ -35,17 +35,13 @@ jobs:
         id: trufflehog
         # Verified and unknown findings fail the job; unverified findings are advisory.
         run: |
-          # Temporary exceptions until TruffleHog supports SHA-256 Git repositories.
-          case "$GITHUB_REPOSITORY" in
-            devrev/customers|devrev/seam|devrev/terraform-provider-devrev)
-              OBJECT_FORMAT=$(git rev-parse --show-object-format)
-              if [ "$OBJECT_FORMAT" = "sha256" ]; then
-                echo "::warning::TruffleHog skipped for $GITHUB_REPOSITORY: SHA-256 repositories are currently unsupported."
-                echo "TruffleHog scan skipped for $GITHUB_REPOSITORY: unsupported SHA-256 repository." >> "$GITHUB_STEP_SUMMARY"
-                exit 0
-              fi
-              ;;
-          esac
+          # Temporary skip until TruffleHog supports SHA-256 Git repositories.
+          OBJECT_FORMAT=$(git rev-parse --show-object-format)
+          if [ "$OBJECT_FORMAT" = "sha256" ]; then
+            echo "::warning::TruffleHog skipped for $GITHUB_REPOSITORY: SHA-256 repositories are currently unsupported."
+            echo "TruffleHog scan skipped for $GITHUB_REPOSITORY: unsupported SHA-256 repository." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
 
           BASE=${{github.event.pull_request.base.sha}}
           HEAD=${{github.event.pull_request.head.sha}}
