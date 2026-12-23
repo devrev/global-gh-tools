@@ -13,6 +13,7 @@ ALLOWED_FILES = [
     "go.mod",
     "go.sum",
     "requirements.*",
+    "requirements-*.txt",
     "package.json",
     "package-lock.json",
     "pkg.config.json",
