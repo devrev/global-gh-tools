@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import checks.check_codeowners
 import checks.check_commit_emails
+import checks.check_patching_sla
 import checks.check_pr_description
 import checks.check_repo_yml
 import checks.check_trufflehog
@@ -33,6 +34,28 @@ class TestCodeOwners(unittest.TestCase):
     def test_with_codeowners(self):
         with change_dir("checks/fixtures/codeowners/with"):
             self.assertTrue(checks.check_codeowners.check_codeowners())
+
+
+class TestPatchingSLA(unittest.TestCase):
+    def test_generated_go_files_are_allowed(self):
+        for filename in (
+            "api/sync-service.pb.go",
+            "api/sync-service.pb.validator.go",
+            "mocks/sync-service.gen.go",
+        ):
+            with self.subTest(filename=filename):
+                self.assertTrue(
+                    checks.check_patching_sla.is_file_allowed(
+                        filename, checks.check_patching_sla.ALLOWED_FILES
+                    )
+                )
+
+    def test_regular_go_source_is_not_allowed(self):
+        self.assertFalse(
+            checks.check_patching_sla.is_file_allowed(
+                "client/client.go", checks.check_patching_sla.ALLOWED_FILES
+            )
+        )
 
 
 class TestRepoYaml(unittest.TestCase):
