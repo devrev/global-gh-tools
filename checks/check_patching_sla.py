@@ -29,6 +29,11 @@ ALLOWED_FILES = [
     "build.gradle.kts",
     "pyproject.toml",
     ".dockerignore",
+    # Generated source files are updated as a side effect of dependency/toolchain
+    # changes and are not feature-code changes for patching-SLA purposes.
+    "*.pb.go",
+    "*.pb.validator.go",
+    "*.gen.go",
 ]
 
 
